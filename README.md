@@ -1,4 +1,4 @@
-# Unitree Go2 — ROS 2 Navigation & Vision-Language-Action
+# Unitree Go2 — ROS 2 Navigation, Mapping and Low-level Control & Basic Vision-Language-Action
 
 A ROS 2 workspace for the Unitree Go2 quadruped that pairs a classic navigation
 stack (SLAM Toolbox mapping + Nav2) with a **Vision-Language-Action (VLA)** layer:
@@ -11,60 +11,6 @@ for language-guided navigation.
 |--|--|--|
 |Ubuntu 24.04|jazzy|![ROS2 CI](https://github.com/abizovnuralem/go2_ros2_sdk/actions/workflows/ros_build.yaml/badge.svg)|
 
-This project is derived from [abizovnuralem/go2_ros2_sdk](https://github.com/abizovnuralem/go2_ros2_sdk)
-(the community `go2_robot_sdk` WebRTC driver) and extends it with:
-
-- **A cleaner point-cloud pipeline for SLAM/Nav2.** `go2_navigation`'s C++
-  `lidar_processor_cpp` nodes run Statistical Outlier Removal + Radius Outlier
-  Removal on top of the driver's own voxel-deduplicated scan, all parameterized
-  per-node (see [`go2_navigation/src`](go2_navigation/src)) — noticeably less
-  speckle noise feeding into `slam_toolbox`/`AMCL` than an unfiltered aggregated
-  cloud.
-- **A steadier driver loop.** Robot data (WebRTC/lidar decode) is processed on
-  its own thread instead of blocking the asyncio event loop, and lidar
-  decoding is done as bulk buffer copies rather than a per-point Python loop —
-  both matter for keeping `/camera/image_raw` and `/scan` rates stable while a
-  VLA brain is polling frames every step.
-- **Config-driven robot connection.** Robot IP/token/transport live in
-  [`go2_navigation/config/robot.yaml`](go2_navigation/config/robot.yaml) instead
-  of being hardcoded, with env vars (`ROBOT_IP`/`ROBOT_TOKEN`/`CONN_TYPE`) still
-  free to override per-run.
-- **One arbitration point for motion commands.** `twist_mux` merges teleop/VLA
-  output (`/cmd_vel_joy`, priority 10) and Nav2 (`/cmd_vel`, priority 5), so the
-  navigation stack and the VLA stack never fight over the drivetrain.
-- **A full VLA layer on top**, entirely new relative to upstream: two
-  swappable brains (local Qwen2.5-VL or NaVILA) behind the same safety-closed
-  loop (`/odom` + `/scan` + E-Stop) — see below.
-
-## Architecture
-
-```
-                         ┌────────────────────────────┐
-                         │     Unitree Go2 hardware    │
-                         └──────────────┬───────────────┘
-                                        │ WebRTC (LAN)
-                         ┌──────────────▼───────────────┐
-                         │      go2_robot_sdk driver      │  camera · odom · IMU · lidar
-                         └───────┬────────────────┬──────┘
-                     /camera/image_raw      /odom, /scan
-                                 │                │
-              ┌──────────────────┘                └──────────────────┐
-              ▼                                                      ▼
-   ┌────────────────────────┐                          ┌───────────────────────────┐
-   │   Nav2 + slam_toolbox   │  mapping/navigation       │        VLA brain          │
-   │      (go2_navigation)   │  launch.py · filtered      │  Qwen2.5-VL  or  NaVILA   │
-   │  SOR/ROR pointcloud     │  pointcloud (SOR + ROR)   │  (System-2: text action)  │
-   └────────────┬────────────┘                          └─────────────┬─────────────┘
-                │ /cmd_vel                          /cmd_vel_joy (MotionController,
-                │                                    System-1: odom/lidar closed loop)
-                └───────────────────┬─────────────────────────────────┘
-                                    ▼
-                            ┌───────────────┐
-                            │   twist_mux   │  joy/VLA (prio 10) > Nav2 (prio 5)
-                            └───────┬───────┘
-                                    ▼
-                        go2_robot_sdk driver → Go2 built-in gait
-```
 
 ## Repository map
 
@@ -78,25 +24,17 @@ This project is derived from [abizovnuralem/go2_ros2_sdk](https://github.com/abi
 | [`navila/`](navila) | NaVILA (VILA-8B) inference server + setup/eval tooling (bare metal, not containerized) |
 | [`docker/`](docker) | Containerized driver + navigation + local VLA bringup |
 
-## Requirements & installation
+## Installation
 
 ```shell
 mkdir -p ros2_ws
 cd ros2_ws
-git clone --recurse-submodules https://github.com/TranThang27/unitreego2_navandvlm.git src
+git clone --recurse-submodules https://github.com/StrikeRobot/Go2-Nav_System src
 sudo apt install ros-$ROS_DISTRO-image-tools ros-$ROS_DISTRO-vision-msgs
 sudo apt install python3-pip clang portaudio19-dev
 cd src
 pip install -r requirements.txt
 cd ..
-```
-Watch for errors from `pip install` — some optional features silently degrade if it
-doesn't complete cleanly (e.g. `open3d` doesn't yet support `python3.12`; use a
-`python3.11` venv for that dependency if needed).
-
-Build the workspace (`ros2`/`rosdep` required — see the
-[ROS 2 install guide](https://docs.ros.org/en/jazzy/Installation.html)):
-```shell
 source /opt/ros/$ROS_DISTRO/setup.bash
 rosdep install --from-paths src --ignore-src -r -y
 colcon build
